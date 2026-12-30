@@ -1,15 +1,16 @@
+
 import json
 import time
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import streamlit as st
 import tensorflow as tf
 
 from PIL import Image
 from tensorflow import keras
 from tensorflow.keras import layers
+from huggingface_hub import hf_hub_download
 
 
 # ============================================================
@@ -23,17 +24,18 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-APP_DIR = Path(__file__).resolve().parent
+# Hugging Face Repository
+HF_REPO_ID = "Aartivaibhavmali/plant-disease-detection"
 
-MODEL_PATH = APP_DIR / "plant_disease_model.keras"
-CLASS_NAMES_PATH = APP_DIR / "class_names.json"
+MODEL_FILENAME = "plant_disease_model.keras"
+CLASS_NAMES_FILENAME = "class_names.json"
 
 IMG_SIZE = (224, 224)
 
 
 # ============================================================
 # 2. CUSTOM RESNET50 PREPROCESSING LAYER
-# Same preprocessing as the training notebook
+# Same preprocessing as training notebook
 # ============================================================
 
 @keras.utils.register_keras_serializable(
@@ -44,7 +46,6 @@ class ResNetPreprocess(layers.Layer):
     def call(self, inputs):
 
         x = inputs * 255.0
-
         x = tf.reverse(x, axis=[-1])
 
         mean = tf.constant(
@@ -59,14 +60,29 @@ class ResNetPreprocess(layers.Layer):
 
 
 # ============================================================
-# 3. LOAD TRAINED MODEL AND CLASS LABELS
+# 3. LOAD MODEL AND CLASS NAMES FROM HUGGING FACE
 # ============================================================
 
 @st.cache_resource
 def load_artifacts():
 
+    # Download trained model from Hugging Face
+    model_path = hf_hub_download(
+        repo_id=HF_REPO_ID,
+        filename=MODEL_FILENAME,
+        revision="main"
+    )
+
+    # Download class names
+    class_names_path = hf_hub_download(
+        repo_id=HF_REPO_ID,
+        filename=CLASS_NAMES_FILENAME,
+        revision="main"
+    )
+
+    # Load trained Keras model
     model = keras.models.load_model(
-        MODEL_PATH,
+        model_path,
         custom_objects={
             "ResNetPreprocess": ResNetPreprocess,
             "PlantDisease>ResNetPreprocess": ResNetPreprocess
@@ -74,13 +90,19 @@ def load_artifacts():
         safe_mode=False
     )
 
+    # Load class labels
     with open(
-        CLASS_NAMES_PATH,
+        class_names_path,
         "r",
         encoding="utf-8"
     ) as file:
 
         class_names = json.load(file)
+
+    if not isinstance(class_names, list):
+        raise ValueError(
+            "class_names.json must contain a JSON list."
+        )
 
     if model.output_shape[-1] != len(class_names):
         raise ValueError(
@@ -92,7 +114,6 @@ def load_artifacts():
 
 # ============================================================
 # 4. IMAGE PREPROCESSING
-# Same 224x224 RGB and normalization as notebook
 # ============================================================
 
 def preprocess_image(image):
@@ -117,8 +138,6 @@ def preprocess_image(image):
 
 # ============================================================
 # 5. GRAD-CAM IMPLEMENTATION
-# Based on the notebook's Grad-CAM approach
-# Supports CNN and ResNet50
 # ============================================================
 
 def make_gradcam_heatmap(
@@ -139,7 +158,10 @@ def make_gradcam_heatmap(
 
         for layer in model.layers:
 
-            if isinstance(layer, keras.layers.InputLayer):
+            if isinstance(
+                layer,
+                keras.layers.InputLayer
+            ):
                 continue
 
             try:
@@ -148,7 +170,7 @@ def make_gradcam_heatmap(
             except TypeError:
                 x = layer(x)
 
-            # Capture final feature map
+            # Capture spatial feature maps
             if isinstance(layer, keras.layers.Conv2D):
                 conv_outputs = x
 
@@ -160,6 +182,11 @@ def make_gradcam_heatmap(
         if conv_outputs is None:
             raise ValueError(
                 "Grad-CAM feature maps were not found."
+            )
+
+        if len(conv_outputs.shape) != 4:
+            raise ValueError(
+                "Grad-CAM requires a 4D feature map."
             )
 
         if class_index is None:
@@ -220,6 +247,8 @@ def create_gradcam_overlay(
     predicted_index
 ):
 
+    import matplotlib.pyplot as plt
+
     heatmap = make_gradcam_heatmap(
         image_batch,
         model,
@@ -240,8 +269,6 @@ def create_gradcam_overlay(
     original_array = np.asarray(
         original_image.convert("RGB")
     )
-
-    import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(
         1, 2,
@@ -270,7 +297,6 @@ def create_gradcam_overlay(
 
 # ============================================================
 # 7. DISEASE INTERPRETATION
-# General guidance, not chemical prescriptions
 # ============================================================
 
 def get_recommendation(predicted_class):
@@ -310,7 +336,7 @@ def get_recommendation(predicted_class):
             "Possible Early Blight",
             "Remove severely affected plant material where "
             "appropriate, monitor surrounding plants, and "
-            "seek expert guidance for disease management."
+            "seek expert guidance."
         )
 
     elif "mold" in class_lower:
@@ -344,7 +370,7 @@ def get_recommendation(predicted_class):
 
         return (
             "Possible Leaf Spot Disease",
-            "Monitor the affected leaves, maintain field "
+            "Monitor affected leaves, maintain field "
             "sanitation, and consult an agricultural "
             "expert for confirmation."
         )
@@ -381,7 +407,6 @@ st.markdown("""
         #123c2c,
         #238451
     );
-
     padding: 35px;
     border-radius: 18px;
     color: white;
@@ -569,35 +594,29 @@ elif menu == "🔬 Disease Detection":
         "to perform AI-based classification."
     )
 
-    if not MODEL_PATH.exists():
-
-        st.error(
-            "Trained model not found. "
-            "Place plant_disease_model.keras "
-            "in the application folder."
-        )
-        st.stop()
-
-    if not CLASS_NAMES_PATH.exists():
-
-        st.error(
-            "Class names file not found. "
-            "Place class_names.json "
-            "in the application folder."
-        )
-        st.stop()
-
     try:
 
-        with st.spinner("Loading trained AI model..."):
+        with st.spinner(
+            "Downloading and loading trained AI model..."
+        ):
 
             model, class_names = load_artifacts()
 
-        st.success("Trained model loaded successfully!")
+        st.success(
+            "Trained model loaded successfully!"
+        )
 
     except Exception as e:
 
-        st.error(f"Model loading error: {e}")
+        st.error(
+            f"Model loading error: {e}"
+        )
+
+        st.info(
+            "Please check the Hugging Face repository, "
+            "model filename, and class_names.json."
+        )
+
         st.stop()
 
     uploaded_file = st.file_uploader(
@@ -685,18 +704,16 @@ elif menu == "🔬 Disease Detection":
                         probabilities[predicted_index]
                     )
 
-                # Save prediction in session state
-                st.session_state["prediction"] = {
-                    "class": predicted_class,
-                    "confidence": confidence,
-                    "probabilities": probabilities,
-                    "image_batch": image_batch,
-                    "image": image,
-                    "time": prediction_time,
-                    "index": predicted_index
-                }
+                    st.session_state["prediction"] = {
+                        "class": predicted_class,
+                        "confidence": confidence,
+                        "probabilities": probabilities,
+                        "image_batch": image_batch,
+                        "image": image,
+                        "time": prediction_time,
+                        "index": predicted_index
+                    }
 
-            # Display saved prediction
             if "prediction" in st.session_state:
 
                 result = st.session_state["prediction"]
@@ -750,9 +767,7 @@ elif menu == "🔬 Disease Detection":
                     result["confidence"]
                 )
 
-                # ----------------------------------------
-                # TOP 3 PREDICTIONS
-                # ----------------------------------------
+                # Top 3 predictions
 
                 st.subheader("🏆 Top 3 Predictions")
 
@@ -778,9 +793,7 @@ elif menu == "🔬 Disease Detection":
                         f"Confidence: {score:.2%}"
                     )
 
-                # ----------------------------------------
-                # GRAD-CAM
-                # ----------------------------------------
+                # Grad-CAM
 
                 st.markdown("---")
 
@@ -829,9 +842,7 @@ elif menu == "🔬 Disease Detection":
                                 f"Grad-CAM could not be generated: {e}"
                             )
 
-                # ----------------------------------------
-                # RECOMMENDATION
-                # ----------------------------------------
+                # Recommendations
 
                 st.markdown("---")
 
@@ -846,10 +857,6 @@ elif menu == "🔬 Disease Detection":
                 st.info(
                     f"**{title}**\n\n{recommendation}"
                 )
-
-                # ----------------------------------------
-                # FINAL DISCLAIMER
-                # ----------------------------------------
 
                 st.warning("""
                 **Important Note:**
@@ -938,13 +945,9 @@ elif menu == "ℹ️ Model Information":
     st.subheader("Dataset Information")
 
     st.write("Dataset: PlantVillage")
-
     st.write("Total images: 20,638")
-
     st.write("Number of categories: 15")
-
     st.write("Image dimensions: 224 × 224")
-
     st.write("Image channels: RGB (3)")
 
     st.markdown("---")
@@ -972,21 +975,13 @@ elif menu == "ℹ️ Model Information":
         "class_names.json"
     )
 
-    if MODEL_PATH.exists():
+    st.success(
+        "Model repository: Hugging Face"
+    )
 
-        st.success("Trained model file available.")
-
-    else:
-
-        st.warning("Trained model file is missing.")
-
-    if CLASS_NAMES_PATH.exists():
-
-        st.success("Class mapping file available.")
-
-    else:
-
-        st.warning("Class mapping file is missing.")
+    st.write(
+        f"Repository ID: {HF_REPO_ID}"
+    )
 
     st.markdown("---")
 
