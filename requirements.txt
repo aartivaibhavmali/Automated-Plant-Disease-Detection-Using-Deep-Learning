@@ -1,6 +1,7 @@
 streamlit
-tensorflow==2.22.0
+tensorflow
 numpy
 pandas
 Pillow
 matplotlib
+huggingface_hub
